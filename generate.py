@@ -254,51 +254,84 @@ def desc(code):
 
 
 # ---------------- notizie ----------------
-FEEDS_NEWS = [("ANSA", "https://www.ansa.it/sito/notizie/mondo/mondo_rss.xml"),
-              ("Google News", "https://news.google.com/rss/headlines/section/topic/WORLD?hl=it&gl=IT&ceid=IT:it")]
+FEEDS_ITALIA = [("ANSA", "https://www.ansa.it/sito/notizie/cronaca/cronaca_rss.xml"),
+                ("ANSA", "https://www.ansa.it/sito/notizie/politica/politica_rss.xml")]
+FEEDS_MONDO = [("ANSA", "https://www.ansa.it/sito/notizie/mondo/mondo_rss.xml"),
+               ("Google News", "https://news.google.com/rss/headlines/section/topic/WORLD?hl=it&gl=IT&ceid=IT:it")]
+
+
+def _leggi_feed(fonte, url):
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (kindle-cucina)"})
+    with urllib.request.urlopen(req, timeout=25) as r:
+        root = ET.fromstring(r.read())
+    out = []
+    for it in root.iter("item"):
+        tit = (it.findtext("title") or "").strip()
+        if fonte == "Google News" and " - " in tit:
+            tit = tit.rsplit(" - ", 1)[0].strip()
+        if not tit or tit.startswith("=="):
+            continue
+        try:
+            q = parsedate_to_datetime(it.findtext("pubDate")).astimezone(TZ)
+        except Exception:
+            q = None
+        out.append({"titolo": tit, "fonte": fonte, "quando": q})
+    return out
+
+
+def _unisci(items):
+    """Toglie i doppioni e ordina dalla piu recente."""
+    visti, out = set(), []
+    for x in items:
+        chiave = "".join(ch for ch in x["titolo"].lower() if ch.isalnum())[:60]
+        if chiave in visti:
+            continue
+        visti.add(chiave)
+        out.append(x)
+    out.sort(key=lambda x: x["quando"] or datetime.min.replace(tzinfo=TZ), reverse=True)
+    return out[:8]
 
 
 def notizie():
-    """Lista di dict(titolo, fonte, quando) dalle ultime notizie dal mondo. None se non disponibili."""
+    """Dict {"Italia": [...], "Mondo": [...]} con le ultime notizie. None se non disponibili."""
     if os.environ.get("DEMO"):
-        t = datetime.now(TZ)
-        base = ["Haiti, esercito riprende controllo penitenziario di Port-au-Prince occupato dalle gang",
-                "Ecuador, espulso dagli Usa imprenditore imputato per omicidio Villavicencio",
-                "Google condannata in Brasile a pagare 330.000 euro per falsi medici creati con Ia",
-                "Eisenkot e i partner pronti a formare nuovo governo il prima possibile",
-                "Il Salone del Mobile.Milano torna a Miami per Art Basel",
-                "Vertice europeo a Bruxelles, accordo di principio sul nuovo pacchetto di aiuti",
-                "Terremoto di magnitudo 5.8 al largo della costa del Giappone, nessun allarme tsunami"]
         from datetime import timedelta
-        return [{"titolo": x, "fonte": "ANSA", "quando": t - timedelta(minutes=37 * (i + 1))} for i, x in enumerate(base)]
-    import xml.etree.ElementTree as ET
-    from email.utils import parsedate_to_datetime
-    for fonte, url in FEEDS_NEWS:
+        t = datetime.now(TZ)
+        ita = ["Alta pressione fino all'8 dicembre, freddo notturno e sole prevalente",
+               "Crollo della gru a Torino, cinque condanne per la morte di 3 operai",
+               "Inchiesta sisma, Acquaroli: diffamatorio accusarci di aver fatto entrare la mafia",
+               "Garlasco, perquisito il tenente colonnello del Ris dei Carabinieri Marino",
+               "Inaugurata la Scuola interforze per i droni, l'uomo rimane al centro"]
+        mon = ["Haiti, esercito riprende controllo penitenziario di Port-au-Prince occupato dalle gang",
+               "Ecuador, espulso dagli Usa imprenditore imputato per omicidio Villavicencio",
+               "Google condannata in Brasile a pagare 330.000 euro per falsi medici creati con Ia",
+               "Eisenkot e i partner pronti a formare nuovo governo il prima possibile"]
+        return {"Italia": [{"titolo": x, "fonte": "ANSA", "quando": t - timedelta(minutes=23 * (i + 1))} for i, x in enumerate(ita)],
+                "Mondo": [{"titolo": x, "fonte": "ANSA", "quando": t - timedelta(minutes=41 * (i + 1))} for i, x in enumerate(mon)]}
+    ris = {}
+    # Italia: cronaca e politica insieme
+    voci = []
+    for fonte, url in FEEDS_ITALIA:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (kindle-cucina)"})
-            with urllib.request.urlopen(req, timeout=25) as r:
-                root = ET.fromstring(r.read())
-            out, visti = [], set()
-            for it in root.iter("item"):
-                tit = (it.findtext("title") or "").strip()
-                if fonte == "Google News" and " - " in tit:
-                    tit = tit.rsplit(" - ", 1)[0].strip()
-                chiave = "".join(ch for ch in tit.lower() if ch.isalnum())[:60]
-                if not tit or chiave in visti:
-                    continue
-                visti.add(chiave)
-                try:
-                    q = parsedate_to_datetime(it.findtext("pubDate")).astimezone(TZ)
-                except Exception:
-                    q = None
-                out.append({"titolo": tit, "fonte": fonte, "quando": q})
-            out.sort(key=lambda x: x["quando"] or datetime.min.replace(tzinfo=TZ), reverse=True)
-            if len(out) >= 4:
-                return out[:12]
-            print("notizie: poche voci da", fonte, len(out))
+            voci += _leggi_feed(fonte, url)
         except Exception as e:
-            print("notizie non disponibili da %s:" % fonte, e)
-    return None
+            print("notizie Italia non disponibili da %s:" % url, e)
+    ris["Italia"] = _unisci(voci)
+    # Mondo: il primo feed che risponde
+    ris["Mondo"] = []
+    for fonte, url in FEEDS_MONDO:
+        try:
+            v = _unisci(_leggi_feed(fonte, url))
+            if len(v) >= 3:
+                ris["Mondo"] = v
+                break
+        except Exception as e:
+            print("notizie Mondo non disponibili da %s:" % fonte, e)
+    if len(ris["Italia"]) < 3 and len(ris["Mondo"]) < 3:
+        return None
+    return ris
 
 
 def pagina_notizie(now):
@@ -591,29 +624,40 @@ def quando_txt(q, now):
     return "%d %s %02d:%02d" % (q.day, MESI[q.month - 1], q.hour, q.minute)
 
 
-def render_news(items, now):
-    """Pagina intera con le ultime notizie dal mondo."""
+def render_news(sez, now):
+    """Pagina intera con le ultime notizie: sezione Italia e sezione Mondo."""
     im = Image.new("L", (W * S, H * S), 255)
     d = ImageDraw.Draw(im)
-    text(d, (30, 24), "Notizie dal mondo", font(38, True))
+    text(d, (30, 24), "Notizie", font(38, True))
     text(d, (W - 30, 38), "aggiornato alle %02d:%02d" % (now.hour, now.minute), font(22), fill=70, anchor="ra")
     hline(d, 92, w=4)
-    ft, fm = font(28, True), font(19)
-    y, primo = 112, True
-    for it in items:
-        righe = wrap(ft, it["titolo"], W - 60, 3)
-        altezza = len(righe) * 35 + 28 + 20
-        if y + altezza - 20 > 1006:
-            break
-        if not primo:
-            hline(d, y - 10, w=1, fill=150)
-        primo = False
-        for r in righe:
-            text(d, (30, y), r, ft)
-            y += 35
-        meta = "%s   %s" % (it["fonte"], quando_txt(it["quando"], now))
-        text(d, (30, y + 2), meta.strip(), fm, fill=80)
-        y += 28 + 20
+    ft, fm, fs = font(26, True), font(18), font(22, True)
+    fine = 1006
+    y = 106
+    nomi = [n for n in ("Italia", "Mondo") if sez.get(n)]
+    for k, nome in enumerate(nomi):
+        # tetto di spazio per questa sezione: meta' di quello che resta (l'ultima prende tutto)
+        tetto = fine if k == len(nomi) - 1 else y + (fine - y) // 2 - 4
+        d.rectangle([30 * S, y * S, (W - 30) * S, (y + 30) * S], fill=0)
+        text(d, (40, y + 3), nome.upper(), fs, fill=255)
+        y += 40
+        primo = True
+        for it in sez[nome]:
+            righe = wrap(ft, it["titolo"], W - 60, 2)
+            altezza = len(righe) * 32 + 24
+            if y + altezza > tetto:
+                break
+            if not primo:
+                hline(d, y - 8, w=1, fill=170)
+                y += 4
+            primo = False
+            for r in righe:
+                text(d, (30, y), r, ft)
+                y += 32
+            meta = "%s   %s" % (it["fonte"], quando_txt(it["quando"], now))
+            text(d, (30, y), meta.strip(), fm, fill=80)
+            y += 24 + 10
+        y += 8
     return im.resize((W, H), Image.LANCZOS)
 
 
@@ -686,7 +730,7 @@ def main():
     items = notizie() if pagina_notizie(now) else None
     if items:
         im = render_news(items, now).convert("L")
-        print("pagina notizie,", len(items), "titoli")
+        print("pagina notizie:", ", ".join("%s %d" % (k, len(v)) for k, v in items.items()))
     else:
         l2 = LUOGO2
         im = render(weather(), weather(l2["lat"], l2["lon"], l2["timezone"], demo_shift=9), treni(), now, borsa()).convert("L")
